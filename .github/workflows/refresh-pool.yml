@@ -1,0 +1,58 @@
+name: refresh-pool
+on:
+  schedule:
+    - cron: "0 */3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-pool
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch skill scripts
+        run: |
+          git clone --depth 1 https://github.com/erick-hj010/vpngate-auto-sub.git /tmp/vg
+          cp /tmp/vg/scripts/build_clash.py ./
+
+      - name: Build pool (JP+KR, TCP only)
+        run: |
+          python3 build_clash.py --country JP,KR --tcp-only --out pool.yaml
+
+      - name: Convert to JSON for Worker
+        run: |
+          python3 - <<'PY'
+          import yaml, json
+          with open("pool.yaml") as f:
+              doc = yaml.safe_load(f)
+          nodes = doc.get("proxies", [])
+          out = {"updated": __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime()),
+                 "count": len(nodes), "proxies": nodes}
+          with open("pool.json", "w") as f:
+              json.dump(out, f, ensure_ascii=False, indent=1)
+          print("nodes:", len(nodes))
+          PY
+
+      - name: Commit if changed
+        run: |
+          git config user.name "pool-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add pool.yaml pool.json
+          if git diff --cached --quiet; then
+            echo "No change, skip commit"
+          else
+            git commit -m "pool refresh $(date -u +%FT%TZ)"
+            git push
+          fi
